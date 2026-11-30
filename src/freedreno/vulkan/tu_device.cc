@@ -1026,6 +1026,10 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
    memset(p->driverName, 0, sizeof(p->driverName));
    snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE,
             "turnip Mesa driver");
+   if (TU_DEBUG(DECK_EMU)) {
+      p->driverID = VK_DRIVER_ID_MESA_RADV;
+      snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE, "radv");
+   }
    memset(p->driverInfo, 0, sizeof(p->driverInfo));
    snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
             "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
@@ -1351,6 +1355,13 @@ tu_get_properties(struct tu_physical_device *pdevice,
    snprintf(props->deviceName, sizeof(props->deviceName), "%s",
             (strlen(pdevice->instance->drirc.debug.force_vk_devicename) > 0) ?
             pdevice->instance->drirc.debug.force_vk_devicename : pdevice->name);
+
+   /* Some games refuse to run on GPUs they do not know. */
+   if (TU_DEBUG(DECK_EMU)) {
+      props->vendorID = 0x1002;
+      props->deviceID = 0x163f;
+      snprintf(props->deviceName, sizeof(props->deviceName), "AMD Custom GPU 0405 (RADV VANGOGH)");
+   }
    memcpy(props->pipelineCacheUUID, pdevice->cache_uuid, VK_UUID_SIZE);
 
    tu_get_physical_device_properties_1_1(pdevice, props);
