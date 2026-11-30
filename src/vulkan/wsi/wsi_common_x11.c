@@ -173,6 +173,31 @@ wsi_dri3_open(xcb_connection_t *conn,
 
    return fd;
 }
+/* Only X servers that let clients render into window buffers answer this. */
+static int
+wsi_x11_get_window_buffer(xcb_connection_t *conn, xcb_window_t window,
+                          uint16_t *width, uint16_t *height,
+                          uint32_t *row_pitch)
+{
+   xcb_dri3_buffer_from_pixmap_reply_t *reply =
+      xcb_dri3_buffer_from_pixmap_reply(conn,
+                                        xcb_dri3_buffer_from_pixmap(conn, window),
+                                        NULL);
+   if (!reply)
+      return -1;
+
+   int fd = -1;
+   if (reply->nfd == 1 && reply->height > 0) {
+      fd = xcb_dri3_buffer_from_pixmap_reply_fds(conn, reply)[0];
+      fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
+      *width = reply->width;
+      *height = reply->height;
+      *row_pitch = reply->size / reply->height;
+   }
+   free(reply);
+   return fd;
+}
+
 /**
  * Checks compatibility of the device wsi_dev with the device the X server
  * provides via DRI3.
@@ -1296,6 +1321,9 @@ struct x11_present_timing_entry {
 struct x11_swapchain {
    struct wsi_swapchain                        base;
 
+   bool                                         native_mem_imported;
+   int                                          native_mem_fd;
+
    bool                                         has_dri3_modifiers;
    bool                                         has_mit_shm;
    bool                                         has_async_may_tear;
@@ -1838,9 +1866,10 @@ x11_present_to_x11_dri3(struct x11_swapchain *chain, uint32_t image_index,
        !wsi_device->x11.ignore_suboptimal)
       options |= XCB_PRESENT_OPTION_SUBOPTIMAL;
 
-   xshmfence_reset(image->shm_fence);
+   if (image->shm_fence)
+      xshmfence_reset(image->shm_fence);
 
-   if (!chain->base.image_info.explicit_sync) {
+   if (!chain->base.image_info.explicit_sync && !chain->native_mem_imported) {
       ++chain->sent_image_count;
       assert(chain->sent_image_count <= chain->base.image_count);
    }
@@ -1900,6 +1929,11 @@ x11_present_to_x11_dri3(struct x11_swapchain *chain, uint32_t image_index,
    }
    xcb_discard_reply(chain->conn, cookie.sequence);
    xcb_flush(chain->conn);
+
+   /* The X server sends no idle event without a pixmap. */
+   if (chain->native_mem_imported)
+      wsi_queue_push(&chain->acquire_queue, image_index);
+
    return x11_swapchain_result(chain, VK_SUCCESS);
 }
 #endif
@@ -2629,6 +2663,11 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
    if (chain->base.wsi->sw && !chain->has_mit_shm)
       return VK_SUCCESS;
 
+   if (chain->native_mem_imported) {
+      image->pixmap = XCB_NONE;
+      return VK_SUCCESS;
+   }
+
 #ifdef HAVE_X11_DRM
    xcb_void_cookie_t cookie;
    xcb_generic_error_t *error = NULL;
@@ -2779,7 +2818,8 @@ x11_image_finish(struct x11_swapchain *chain,
                  struct x11_image *image)
 {
    xcb_void_cookie_t cookie;
-   if (!chain->base.wsi->sw || chain->has_mit_shm) {
+   if (!chain->native_mem_imported &&
+       (!chain->base.wsi->sw || chain->has_mit_shm)) {
 #ifdef HAVE_X11_DRM
       cookie = xcb_sync_destroy_fence(chain->conn, image->sync_fence);
       xcb_discard_reply(chain->conn, cookie.sequence);
@@ -3125,6 +3165,8 @@ x11_swapchain_destroy(struct wsi_swapchain *wsi_chain,
 
    for (uint32_t i = 0; i < chain->base.image_count; i++)
       x11_image_finish(chain, pAllocator, &chain->images[i]);
+   if (chain->native_mem_imported)
+      close(chain->native_mem_fd);
 #ifdef HAVE_X11_DRM
    xcb_void_cookie_t cookie;
    xcb_unregister_for_special_event(chain->event_conn, chain->special_event);
@@ -3365,7 +3407,25 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
             false,
 #endif
       };
-      if (use_modifiers(wsi_device)) {
+      if (debug_get_bool_option("MESA_VK_WSI_NATIVE_MEM_IMPORTED", false) &&
+          !drm_image_params.explicit_sync) {
+         uint16_t buffer_width = 0, buffer_height = 0;
+         uint32_t row_pitch = 0;
+         int fd = wsi_x11_get_window_buffer(conn, window, &buffer_width,
+                                            &buffer_height, &row_pitch);
+         if (fd >= 0 && buffer_width >= pCreateInfo->imageExtent.width &&
+             buffer_height >= pCreateInfo->imageExtent.height &&
+             row_pitch >= buffer_width * 4) {
+            drm_image_params.import_dma_buf = true;
+            drm_image_params.import_dma_buf_fd = fd;
+            drm_image_params.import_row_pitch = row_pitch;
+            chain->native_mem_imported = true;
+            chain->native_mem_fd = fd;
+         } else if (fd >= 0) {
+            close(fd);
+         }
+      }
+      if (use_modifiers(wsi_device) && !chain->native_mem_imported) {
          wsi_x11_get_dri3_modifiers(wsi_conn, conn, window, bit_depth, 32,
                                     modifiers, num_modifiers,
                                     &drm_image_params.num_modifier_lists,
@@ -3585,6 +3645,8 @@ fail_select_input:
    wsi_swapchain_finish(&chain->base);
 
 fail_alloc:
+   if (chain->native_mem_imported)
+      close(chain->native_mem_fd);
    vk_free(pAllocator, chain);
 
    assert(result != VK_SUCCESS);

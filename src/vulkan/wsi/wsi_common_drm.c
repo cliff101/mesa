@@ -576,6 +576,11 @@ wsi_create_native_image_mem(const struct wsi_swapchain *chain,
                             struct wsi_image *image);
 
 static VkResult
+wsi_create_imported_image_mem(const struct wsi_swapchain *chain,
+                              const struct wsi_image_info *info,
+                              struct wsi_image *image);
+
+static VkResult
 wsi_configure_native_image(const struct wsi_swapchain *chain,
                            const VkSwapchainCreateInfoKHR *pCreateInfo,
                            const struct wsi_drm_image_params *params,
@@ -591,6 +596,23 @@ wsi_configure_native_image(const struct wsi_swapchain *chain,
       return result;
 
    info->explicit_sync = params->explicit_sync;
+
+   if (params->import_dma_buf) {
+      info->import_dma_buf_fd = params->import_dma_buf_fd;
+      info->drm_mod_plane_layout = (VkSubresourceLayout) {
+         .rowPitch = params->import_row_pitch,
+      };
+      info->drm_mod_explicit = (VkImageDrmFormatModifierExplicitCreateInfoEXT) {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+         .drmFormatModifier = DRM_FORMAT_MOD_LINEAR,
+         .drmFormatModifierPlaneCount = 1,
+         .pPlaneLayouts = &info->drm_mod_plane_layout,
+      };
+      info->create.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+      __vk_append_struct(&info->create, &info->drm_mod_explicit);
+      info->create_mem = wsi_create_imported_image_mem;
+      return VK_SUCCESS;
+   }
 
    if (params->num_modifier_lists == 0) {
       /* If we don't have modifiers, fall back to the legacy "scanout" flag */
@@ -849,6 +871,60 @@ wsi_create_native_image_mem(const struct wsi_swapchain *chain,
       image->row_pitches[0] = image_layout.rowPitch;
       image->offsets[0] = 0;
    }
+
+   return VK_SUCCESS;
+}
+
+static VkResult
+wsi_create_imported_image_mem(const struct wsi_swapchain *chain,
+                              const struct wsi_image_info *info,
+                              struct wsi_image *image)
+{
+   const struct wsi_device *wsi = chain->wsi;
+   VkResult result;
+
+   VkMemoryRequirements reqs;
+   wsi->GetImageMemoryRequirements(chain->device, image->image, &reqs);
+
+   int fd = os_dupfd_cloexec(info->import_dma_buf_fd);
+   if (fd < 0)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   const VkImportMemoryFdInfoKHR memory_import_info = {
+      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+      .fd = fd,
+   };
+   const VkMemoryDedicatedAllocateInfo memory_dedicated_info = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+      .pNext = &memory_import_info,
+      .image = image->image,
+      .buffer = VK_NULL_HANDLE,
+   };
+   const VkMemoryAllocateInfo memory_info = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      .pNext = &memory_dedicated_info,
+      .allocationSize = reqs.size,
+      .memoryTypeIndex =
+         wsi_select_device_memory_type(wsi, reqs.memoryTypeBits),
+   };
+   result = wsi->AllocateMemory(chain->device, &memory_info,
+                                &chain->alloc, &image->memory);
+   if (result != VK_SUCCESS) {
+      close(fd);
+      return result;
+   }
+
+   /* Keep a handle on the dma-buf for implicit sync with the X server. */
+   image->dma_buf_fd = os_dupfd_cloexec(info->import_dma_buf_fd);
+   if (image->dma_buf_fd < 0)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   image->drm_modifier = DRM_FORMAT_MOD_LINEAR;
+   image->num_planes = 1;
+   image->sizes[0] = reqs.size;
+   image->row_pitches[0] = info->drm_mod_plane_layout.rowPitch;
+   image->offsets[0] = 0;
 
    return VK_SUCCESS;
 }

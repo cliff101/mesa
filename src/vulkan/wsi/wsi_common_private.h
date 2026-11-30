@@ -71,6 +71,10 @@ struct wsi_drm_image_params {
    uint32_t num_modifier_lists;
    const uint32_t *num_modifiers;
    const uint64_t *const *modifiers;
+
+   bool import_dma_buf;
+   int import_dma_buf_fd;
+   uint32_t import_row_pitch;
 };
 
 struct wsi_dxgi_image_params {
@@ -88,6 +92,9 @@ struct wsi_image_info {
    VkExternalMemoryImageCreateInfo ext_mem;
    VkImageFormatListCreateInfo format_list;
    VkImageDrmFormatModifierListCreateInfoEXT drm_mod_list;
+   VkImageDrmFormatModifierExplicitCreateInfoEXT drm_mod_explicit;
+   VkSubresourceLayout drm_mod_plane_layout;
+   int import_dma_buf_fd;
    VkImageCompressionControlEXT img_compr_ctrl;
    VkColorSpaceKHR color_space;
 
