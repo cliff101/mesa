@@ -2519,9 +2519,10 @@ tu6_emit_cs_config(struct tu_cs *cs,
                              : (v->local_size[1] % 4 == 0) ? 5
                              : (v->local_size[1] % 2 == 0) ? 9
                                                            : 17;
+      /* z-first order scatters the writes to one UBWC block of a 3D image. */
       crb.add(SP_CS_WGE_CNTL(CHIP, .linearlocalidregid = regid(63, 0),
                              .threadsize = thrsz_cs,
-                             .workgrouprastorderzfirsten = true,
+                             .workgrouprastorderzfirsten = false,
                              .wgtilewidth = 4, .wgtileheight = tile_height));
 
       crb.add(SP_PS_WAVE_CNTL(CHIP, .threadsize = THREAD64));
