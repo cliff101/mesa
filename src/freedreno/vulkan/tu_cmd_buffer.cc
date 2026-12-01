@@ -3038,6 +3038,22 @@ tu_set_input_attachments(struct tu_cmd_buffer *cmd, const struct tu_subpass *sub
                          tu_emit_input_attachments<CHIP>(cmd, subpass, false));
 }
 
+/* Without an RB_DONE_TS before and after it, a long sysmem render pass can hang a8xx. */
+template <chip CHIP>
+static void
+tu_emit_render_pass_boundary_ts(struct tu_cmd_buffer *cmd)
+{
+   if (CHIP < A8XX)
+      return;
+
+   tu_cs_emit_pkt7(&cmd->cs, CP_EVENT_WRITE7, 3);
+   tu_cs_emit(&cmd->cs, CP_EVENT_WRITE7_0(.event = RB_DONE_TS,
+                                          .write_src = EV_WRITE_ALWAYSON,
+                                          .write_dst = EV_DST_RAM,
+                                          .write_enabled = true).value);
+   tu_cs_emit_qw(&cmd->cs, global_iova(cmd, seqno_dummy));
+}
+
 static void
 tu_trace_start_render_pass(struct tu_cmd_buffer *cmd)
 {
@@ -4185,6 +4201,7 @@ tu_cmd_render_sysmem(struct tu_cmd_buffer *cmd,
       return;
    }
 
+   tu_emit_render_pass_boundary_ts<CHIP>(cmd);
    tu_trace_start_render_pass(cmd);
 
    tu6_sysmem_render_begin<CHIP>(cmd, &cmd->cs, rp_ctx);
@@ -4203,6 +4220,7 @@ tu_cmd_render_sysmem(struct tu_cmd_buffer *cmd,
    tu_clone_trace_range<CHIP>(cmd, &cmd->cs, &cmd->trace, cmd->trace_renderpass_start,
                               u_trace_end_iterator(&cmd->rp_trace));
 
+   tu_emit_render_pass_boundary_ts<CHIP>(cmd);
    tu_trace_end_render_pass<CHIP>(cmd, false, NULL);
 }
 
