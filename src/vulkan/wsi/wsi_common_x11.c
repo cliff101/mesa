@@ -1326,6 +1326,7 @@ struct x11_swapchain {
 
    bool                                         has_dri3_modifiers;
    bool                                         has_mit_shm;
+   bool                                         has_xfixes;
    bool                                         has_async_may_tear;
    bool                                         msc_estimate_is_stable;
 
@@ -2673,8 +2674,10 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
    xcb_generic_error_t *error = NULL;
    uint32_t bpp = 32;
    int fence_fd;
-   image->update_region = xcb_generate_id(chain->conn);
-   xcb_xfixes_create_region(chain->conn, image->update_region, 0, NULL);
+   if (chain->has_xfixes) {
+      image->update_region = xcb_generate_id(chain->conn);
+      xcb_xfixes_create_region(chain->conn, image->update_region, 0, NULL);
+   }
 
    if (chain->base.wsi->sw) {
       image->shmseg = xcb_generate_id(chain->conn);
@@ -2829,8 +2832,10 @@ x11_image_finish(struct x11_swapchain *chain,
       cookie = xcb_free_pixmap(chain->conn, image->pixmap);
       xcb_discard_reply(chain->conn, cookie.sequence);
 #ifdef HAVE_X11_DRM
-      cookie = xcb_xfixes_destroy_region(chain->conn, image->update_region);
-      xcb_discard_reply(chain->conn, cookie.sequence);
+      if (image->update_region != None) {
+         cookie = xcb_xfixes_destroy_region(chain->conn, image->update_region);
+         xcb_discard_reply(chain->conn, cookie.sequence);
+      }
 #endif
 #ifdef HAVE_DRI3_EXPLICIT_SYNC
       if (chain->base.image_info.explicit_sync) {
@@ -3480,6 +3485,7 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
    chain->status = VK_SUCCESS;
    chain->has_dri3_modifiers = wsi_conn->has_dri3_modifiers;
    chain->has_mit_shm = wsi_conn->has_mit_shm;
+   chain->has_xfixes = wsi_conn->has_xfixes;
    chain->has_async_may_tear = present_caps & XCB_PRESENT_CAPABILITY_ASYNC_MAY_TEAR;
    chain->has_reliable_msc = !wsi_conn->is_xwayland;
 
