@@ -2301,6 +2301,9 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
 
    tu_cs_emit_regs(cs, VPC_REPLACE_MODE_CNTL(CHIP, false));
    tu_cs_emit_regs(cs, VPC_ROTATION_CNTL(CHIP));
+   /* other GPU clients can leave this set, e.g. for display pre-rotation */
+   if (CHIP >= A7XX)
+      tu_cs_emit_regs(cs, GRAS_ROTATION_CNTL(CHIP));
 
    tu_cs_emit_regs(cs, VPC_SO_OVERRIDE(CHIP, true));
 
