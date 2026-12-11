@@ -299,6 +299,9 @@ tu_autotune::get_env_config()
 
          if (TU_DEBUG(STARTUP))
             mesa_logi("TU_AUTOTUNE_ALGO=%u (%s)", static_cast<uint8_t>(algo), algo_strv.data());
+      } else if (device->physical_device->info->chip >= 8 && !strcmp(device->instance->knl->name, "kgsl")) {
+         /* Part of GMEM is lost when another kgsl ring preempts a GMEM render pass on a8xx */
+         algo = algorithm::PREFER_SYSMEM;
       }
 
       /* Parse the flags from the environment variable. */
